@@ -1,0 +1,141 @@
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import seaborn as sns
+from scipy.stats import spearmanr, zscore
+from sklearn.preprocessing import MinMaxScaler, StandardScaler
+from sklearn.cluster import KMeans
+
+# Styling
+sns.set_theme(style="whitegrid", context="notebook")
+plt.rcParams["figure.dpi"] = 140
+
+# 1. DATA INGESTION (11 Taipei Neighborhoods — 2026 Calibrated Benchmarks)
+# Units:
+# - price_per_ping_10k: Median residential price in 10,000 NTD per ping (1 ping = 3.3 sqm)
+# - studio_rent_ntd: Typical 15-ping studio/1BR monthly rent (NTD)
+# - hotel_adr_ntd: Average Daily Rate for mid-to-upper boutique/business hotels (NTD)
+# - mrt_lines: Number of intersecting MRT lines at primary station
+# - tourism_idx & fnb_idx: Normalized 1–10 commercial/hospitality intensity scores
+
+data = [
+    {"Neighborhood": "Da'an Station",    "District": "Da'an",      "price_per_ping_10k": 118, "studio_rent_ntd": 26500, "hotel_adr_ntd": 4200, "mrt_lines": 2, "tourism_idx": 7.0, "fnb_idx": 8.5},
+    {"Neighborhood": "Guting",           "District": "Zhongzheng", "price_per_ping_10k": 98,  "studio_rent_ntd": 21500, "hotel_adr_ntd": 3100, "mrt_lines": 2, "tourism_idx": 6.0, "fnb_idx": 7.5},
+    {"Neighborhood": "Dongmen",          "District": "Da'an",      "price_per_ping_10k": 116, "studio_rent_ntd": 26000, "hotel_adr_ntd": 4500, "mrt_lines": 2, "tourism_idx": 9.2, "fnb_idx": 9.5},
+    {"Neighborhood": "Zhongxiao Dunhua", "District": "Da'an",      "price_per_ping_10k": 124, "studio_rent_ntd": 28500, "hotel_adr_ntd": 4900, "mrt_lines": 1, "tourism_idx": 8.8, "fnb_idx": 9.6},
+    {"Neighborhood": "Dihua Street",     "District": "Datong",     "price_per_ping_10k": 82,  "studio_rent_ntd": 19500, "hotel_adr_ntd": 3600, "mrt_lines": 1, "tourism_idx": 9.0, "fnb_idx": 8.2},
+    {"Neighborhood": "Xinyi Anhe",       "District": "Da'an",      "price_per_ping_10k": 128, "studio_rent_ntd": 30000, "hotel_adr_ntd": 5400, "mrt_lines": 1, "tourism_idx": 8.0, "fnb_idx": 9.0},
+    {"Neighborhood": "Gongguan",         "District": "Zhongzheng", "price_per_ping_10k": 90,  "studio_rent_ntd": 20500, "hotel_adr_ntd": 2700, "mrt_lines": 1, "tourism_idx": 6.8, "fnb_idx": 8.4},
+    {"Neighborhood": "Zhongshan",        "District": "Zhongshan",  "price_per_ping_10k": 106, "studio_rent_ntd": 25000, "hotel_adr_ntd": 4800, "mrt_lines": 2, "tourism_idx": 9.4, "fnb_idx": 9.5},
+    {"Neighborhood": "Ximen",            "District": "Wanhua",     "price_per_ping_10k": 85,  "studio_rent_ntd": 21000, "hotel_adr_ntd": 3900, "mrt_lines": 2, "tourism_idx": 9.8, "fnb_idx": 9.2},
+    {"Neighborhood": "Nanjing Sanmin",   "District": "Songshan",   "price_per_ping_10k": 96,  "studio_rent_ntd": 22000, "hotel_adr_ntd": 3400, "mrt_lines": 1, "tourism_idx": 5.5, "fnb_idx": 7.4},
+    {"Neighborhood": "Dazhi",            "District": "Zhongshan",  "price_per_ping_10k": 122, "studio_rent_ntd": 27500, "hotel_adr_ntd": 6200, "mrt_lines": 1, "tourism_idx": 7.5, "fnb_idx": 8.0},
+]
+
+df = pd.DataFrame(data)
+df.to_csv("taipei_neighborhoods.csv", index=False)
+
+# 2. FEATURE ENGINEERING
+# Assume a standard 15-ping studio investment unit for apples-to-apples yield comparison
+df["est_unit_price_ntd"] = df["price_per_ping_10k"] * 10000 * 15
+df["annual_rent_ntd"] = df["studio_rent_ntd"] * 12
+df["gross_yield_pct"] = (df["annual_rent_ntd"] / df["est_unit_price_ntd"]) * 100
+df["price_to_rent_ratio"] = df["est_unit_price_ntd"] / df["annual_rent_ntd"]
+
+# Min-Max Scaled Composite Scores (0–100)
+scaler_mm = MinMaxScaler()
+cols_to_scale = ["price_per_ping_10k", "studio_rent_ntd", "gross_yield_pct", "hotel_adr_ntd", "mrt_lines", "tourism_idx", "fnb_idx"]
+scaled = pd.DataFrame(scaler_mm.fit_transform(df[cols_to_scale]), columns=cols_to_scale, index=df["Neighborhood"])
+
+df["Investment_Yield_Score"] = (
+    0.45 * scaled["gross_yield_pct"].values +
+    0.30 * (1 - scaled["price_per_ping_10k"].values) +
+    0.25 * scaled["mrt_lines"].values
+) * 100
+
+df["Hospitality_Appeal_Score"] = (
+    0.40 * scaled["tourism_idx"].values +
+    0.35 * scaled["hotel_adr_ntd"].values +
+    0.25 * scaled["fnb_idx"].values
+) * 100
+
+# 3. ALGORITHMS: Z-SCORE OUTLIER CHECK, SPEARMAN CORRELATION & K-MEANS CLUSTERING
+df["price_zscore"] = zscore(df["price_per_ping_10k"])
+df["yield_zscore"] = zscore(df["gross_yield_pct"])
+
+rho, p_val = spearmanr(df["price_per_ping_10k"], df["gross_yield_pct"])
+print(f"Spearman Correlation (Price/Ping vs. Gross Yield): rho = {rho:.3f}, p = {p_val:.4f}")
+
+# K-Means Clustering (k=3)
+cluster_features = ["price_per_ping_10k", "gross_yield_pct", "hotel_adr_ntd", "tourism_idx"]
+X_std = StandardScaler().fit_transform(df[cluster_features])
+kmeans = KMeans(n_clusters=3, random_state=42, n_init=20)
+df["Cluster_ID"] = kmeans.fit_predict(X_std)
+
+# Map cluster IDs dynamically by mean purchase price
+tier_order = df.groupby("Cluster_ID")["price_per_ping_10k"].mean().sort_values().index.tolist()
+tier_labels = {
+    tier_order[0]: "Tier 3: High-Yield / Heritage & Transit Value",
+    tier_order[1]: "Tier 2: Balanced Urban & Commercial Hubs",
+    tier_order[2]: "Tier 1: Prime Luxury & Prestige Core"
+}
+df["Market_Tier"] = df["Cluster_ID"].map(tier_labels)
+
+print("\n--- Summary Table ---")
+print(df[["Neighborhood", "price_per_ping_10k", "studio_rent_ntd", "gross_yield_pct", "hotel_adr_ntd", "Market_Tier"]].round(2).to_string(index=False))
+
+# 4. VISUALIZATION 1: Price vs. Gross Yield with K-Means Clusters
+plt.figure(figsize=(10, 6))
+sns.scatterplot(
+    data=df, x="price_per_ping_10k", y="gross_yield_pct",
+    hue="Market_Tier", size="hotel_adr_ntd", sizes=(120, 450),
+    palette="viridis", alpha=0.9, edgecolor="black"
+)
+for _, row in df.iterrows():
+    plt.text(row["price_per_ping_10k"] + 0.7, row["gross_yield_pct"] + 0.008, row["Neighborhood"], fontsize=8.5, weight="bold")
+
+plt.title(f"Taipei Real Estate Pricing vs. Gross Rental Yield (Spearman ρ = {rho:.2f})", fontsize=13, weight="bold")
+plt.xlabel("Median Residential Price (10,000 NTD / Ping)")
+plt.ylabel("Estimated Gross Rental Yield (%)")
+plt.legend(bbox_to_anchor=(1.02, 1), loc="upper left", title="Market Tier & Hotel ADR")
+plt.tight_layout()
+plt.savefig("chart1_price_vs_yield.png", bbox_inches="tight")
+plt.show()
+
+# 5. VISUALIZATION 2: Normalized Multi-Factor Scorecard Heatmap
+plt.figure(figsize=(10, 6))
+heatmap_df = scaled.rename(columns={
+    "price_per_ping_10k": "Purchase Price",
+    "studio_rent_ntd": "Studio Rent",
+    "gross_yield_pct": "Gross Yield",
+    "hotel_adr_ntd": "Hotel ADR",
+    "mrt_lines": "MRT Interchanges",
+    "tourism_idx": "Tourism Demand",
+    "fnb_idx": "F&B Density"
+})
+sns.heatmap(heatmap_df, annot=True, fmt=".2f", cmap="YlGnBu", linewidths=0.5)
+plt.title("Normalized Multi-Factor Scorecard Across 11 Taipei Neighborhoods (0 = Min, 1 = Max)", fontsize=12, weight="bold")
+plt.ylabel("")
+plt.tight_layout()
+plt.savefig("chart2_neighborhood_heatmap.png", bbox_inches="tight")
+plt.show()
+
+# 6. VISUALIZATION 3: Real Estate Investment vs. Hospitality Quadrant
+plt.figure(figsize=(9, 6))
+plt.axhline(df["Hospitality_Appeal_Score"].mean(), color="gray", linestyle="--", linewidth=1)
+plt.axvline(df["Investment_Yield_Score"].mean(), color="gray", linestyle="--", linewidth=1)
+
+sns.scatterplot(
+    data=df, x="Investment_Yield_Score", y="Hospitality_Appeal_Score",
+    hue="Market_Tier", s=220, palette="Set2", edgecolor="black"
+)
+for _, row in df.iterrows():
+    plt.text(row["Investment_Yield_Score"] + 1.0, row["Hospitality_Appeal_Score"] + 1.0, row["Neighborhood"], fontsize=8.5)
+
+plt.title("Strategic Positioning Matrix: Real Estate Yield vs. Hospitality Appeal", fontsize=13, weight="bold")
+plt.xlabel("Real Estate Yield & Accessibility Score (0–100)")
+plt.ylabel("Hospitality & Tourism Appeal Score (0–100)")
+plt.legend(loc="lower left", fontsize=8)
+plt.tight_layout()
+plt.savefig("chart3_strategic_quadrant.png", bbox_inches="tight")
+plt.show()
